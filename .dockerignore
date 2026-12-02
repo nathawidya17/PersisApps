@@ -1,0 +1,29 @@
+# Version control and local tooling
+.git
+.github
+.DS_Store
+.vscode
+.idea
+.vercel
+
+# Dependencies and generated output
+node_modules
+.next
+out
+build
+coverage
+lib/generated/prisma
+next-env.d.ts
+**/*.tsbuildinfo
+**/*.log
+
+# Local configuration and secrets
+**/.env*
+**/.npmrc
+**/*.pem
+**/*.key
+
+# Documentation and container metadata
+README.md
+Dockerfile
+.dockerignore
