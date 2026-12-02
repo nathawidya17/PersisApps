@@ -20,6 +20,29 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Production container
+
+Set the public Supabase values in your build environment, then build the image:
+
+```bash
+docker build --platform linux/amd64 -t persis-app:local \
+  --build-arg NEXT_PUBLIC_SUPABASE_URL \
+  --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY .
+```
+
+Use the Supabase project URL and **anon (public) key**, never the service-role key. The build loads the Supabase route modules, so both public values are required. You can also pass `NEXT_PUBLIC_BANK_NAME`, `NEXT_PUBLIC_ACCOUNT_NUMBER`, `NEXT_PUBLIC_ACCOUNT_HOLDER`, and `NEXT_PUBLIC_REGISTRATION_FEE` as build arguments to override the existing payment defaults. Verify the displayed payment information before deploying. Next.js inlines these public values; changing them requires a rebuild.
+
+Keep runtime credentials in a file outside the build context, readable only by the deploy user. Start the container behind an HTTPS reverse proxy (the production login cookie is secure):
+
+```bash
+docker run --rm --env-file /path/to/persis.runtime.env \
+  -p 127.0.0.1:3000:3000 persis-app:local
+```
+
+- `DATABASE_URL`: MySQL connection URL for an existing database matching the Prisma schema. The container does not migrate or seed it.
+- `JWT_SECRET`: Set a strong random secret to override the application's built-in fallback.
+- `SUPABASE_SERVICE_ROLE_KEY`: Runtime-only; set if upload routes need service-role access. Otherwise they use the baked anon key, whose Storage policies must permit the required operations on `ppdb_uploads`.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:
