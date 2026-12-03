@@ -1,0 +1,124 @@
+name: Publish container images
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate release configuration
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: >-
+            ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+        run: |
+          for name in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY; do
+            if [[ -z ${!name//[[:space:]]/} ]]; then
+              echo "::error::Set the GitHub repository variable $name."
+              exit 1
+            fi
+          done
+          project_url='^https://[a-z0-9]{20}\.supabase\.co/?$'
+          if [[ ! $NEXT_PUBLIC_SUPABASE_URL =~ $project_url ]]; then
+            echo '::error::Use the Supabase Cloud project URL (.supabase.co).'
+            exit 1
+          fi
+          # Accept a publishable key or a legacy JWT whose role is anon.
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import sys
+
+          key = os.environ['NEXT_PUBLIC_SUPABASE_ANON_KEY']
+          if not re.fullmatch(r'sb_publishable_[A-Za-z0-9_-]+', key):
+              try:
+                  if not re.fullmatch(r'[\w-]+\.[\w-]+\.[\w-]+', key, re.ASCII):
+                      raise ValueError('not a JWT')
+                  _, payload, _ = key.split('.')
+                  claims = json.loads(base64.urlsafe_b64decode(payload + '==='))
+                  if claims['role'] != 'anon':
+                      raise ValueError('not an anon key')
+              except (ValueError, KeyError, TypeError):
+                  sys.exit('::error::NEXT_PUBLIC_SUPABASE_ANON_KEY must be a '
+                           'Supabase publishable or legacy anon key.')
+          PY
+          version='^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$'
+          if [[ $GITHUB_REF != refs/heads/main &&
+                ! $GITHUB_REF =~ $version ]]; then
+            echo '::error::Release from main or a version tag (e.g. v1.2.3).'
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Buildx
+        # v4.4.1
+        uses: >-
+          docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Build both release images before publishing
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: >-
+            ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_BANK_NAME: ${{ vars.NEXT_PUBLIC_BANK_NAME }}
+          NEXT_PUBLIC_ACCOUNT_NUMBER: ${{ vars.NEXT_PUBLIC_ACCOUNT_NUMBER }}
+          NEXT_PUBLIC_ACCOUNT_HOLDER: ${{ vars.NEXT_PUBLIC_ACCOUNT_HOLDER }}
+          NEXT_PUBLIC_REGISTRATION_FEE: ${{ vars.NEXT_PUBLIC_REGISTRATION_FEE }}
+        run: |
+          image="$REGISTRY/${GITHUB_REPOSITORY,,}"
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          labels=(--label "org.opencontainers.image.source=$source"
+                  --label "org.opencontainers.image.revision=$GITHUB_SHA")
+          args=(--build-arg NEXT_PUBLIC_SUPABASE_URL
+                --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY)
+          for name in NEXT_PUBLIC_BANK_NAME NEXT_PUBLIC_ACCOUNT_NUMBER \
+                      NEXT_PUBLIC_ACCOUNT_HOLDER NEXT_PUBLIC_REGISTRATION_FEE
+          do
+            if [[ -n ${!name//[[:space:]]/} ]]; then
+              args+=(--build-arg "$name")
+            fi
+          done
+          docker buildx build --platform linux/amd64 --load --target runner \
+            "${labels[@]}" "${args[@]}" --tag "$image:sha-$GITHUB_SHA" .
+          docker buildx build --platform linux/amd64 --load --target migrate \
+            "${labels[@]}" --tag "$image-migrate:sha-$GITHUB_SHA" .
+
+      - name: Log in to GHCR
+        # v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push matching images
+        run: |
+          image="$REGISTRY/${GITHUB_REPOSITORY,,}"
+          for package in "$image" "$image-migrate"; do
+            ref="$package:sha-$GITHUB_SHA"
+            docker push "$ref"
+            if [[ $GITHUB_REF_TYPE == tag ]]; then
+              docker tag "$ref" "$package:$GITHUB_REF_NAME"
+              docker push "$package:$GITHUB_REF_NAME"
+            fi
+          done
