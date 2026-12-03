@@ -127,20 +127,32 @@ sudo docker compose up -d --wait        # Start again
 **Back up:** run a logical dump of the app database (including Prisma migration history). Avoid concurrent DDL while dumping. Keep dumps outside the checkout, check command success before treating the output as a backup, and copy it to protected off-server storage. Supabase objects need a separate backup plan.
 
 ```sh
-umask 077
-mkdir -p "$HOME/persis-backups"
-backup="$HOME/persis-backups/persis-$(date -u +%Y%m%dT%H%M%SZ).sql"
-docker compose exec -T mysql sh -ec '
-  MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction \
-    --quick --no-tablespaces --set-gtid-purged=OFF "$MYSQL_DATABASE"
-' > "$backup"
+(
+  set -eu
+  umask 077
+  dir="$HOME/persis-backups"
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  backup="$dir/persis-$(date -u +%Y%m%dT%H%M%SZ).sql"
+  tmp=$(mktemp "$backup.tmp.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo docker compose exec -T mysql sh -ec '
+    MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction \
+      --quick --no-tablespaces --set-gtid-purged=OFF "$MYSQL_DATABASE"
+  ' > "$tmp"
+  mv "$tmp" "$backup"
+  printf 'Backup written to %s\n' "$backup"
+)
 ```
+
+The single quotes expand MySQL variables inside the container, not in the host shell. The unprivileged shell writes and renames the dump, so it remains owned by the deploy user, not root. Do not run the whole block under `sudo`.
 
 **Restore:** rehearse in a separate Compose project with a fresh volume. Start **only MySQL** with the intended accounts and an empty database; import before starting the app or running migrations. For recovery, keep the app stopped and preserve the old database/volume before switching. Do not import over live data. Verify migration status and data, then start a compatible app release.
 
 ```sh
 backup=/path/to/persis-backup.sql
-docker compose exec -T mysql sh -ec '
+sudo docker compose exec -T mysql sh -ec '
   MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"
 ' < "$backup"
 ```
