@@ -9,6 +9,12 @@ FROM base AS deps
 COPY package.json package-lock.json ./
 RUN npm ci
 
+# Explicit one-off migration image; not part of the standalone runner.
+FROM deps AS migrate
+COPY prisma ./prisma
+USER node
+CMD ["./node_modules/.bin/prisma", "migrate", "deploy"]
+
 FROM base AS build
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .

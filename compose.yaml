@@ -1,0 +1,80 @@
+name: persis
+
+services:
+  app:
+    image: "${APP_IMAGE:?Set APP_IMAGE to a prebuilt application image}"
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: "${DATABASE_URL:?Set the Prisma database URL}"
+      JWT_SECRET: "${JWT_SECRET:?Set the application JWT secret}"
+      SUPABASE_SERVICE_ROLE_KEY: "${SUPABASE_SERVICE_ROLE_KEY:-}"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3000/', { redirect: 'manual' })
+          .then(r => process.exit(r.status < 400 ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command:
+      - --innodb-buffer-pool-size=128M
+      - --max-connections=40
+      - --binlog-expire-logs-seconds=604800
+    environment:
+      MYSQL_DATABASE: "${MYSQL_DATABASE:?Set the database name}"
+      MYSQL_USER: "${MYSQL_USER:?Set the non-root database user}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?Set the database user password}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?Set the root password}"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    stop_grace_period: 1m
+    healthcheck:
+      # TCP avoids the temporary socket-only server used during first boot.
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1
+          -u "$$MYSQL_USER" -D "$$MYSQL_DATABASE" -Nse 'SELECT 1'
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN:-http://localhost}"
+    ports:
+      - "${APP_BIND_IP:-127.0.0.1}:80:80"
+      - "${APP_BIND_IP:-127.0.0.1}:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test:
+        ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  mysql_data:
+  caddy_data:
+  caddy_config:
